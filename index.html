@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>3D Solar System with Sidebar Annotations & Soft Sun Glow</title>
+<style>
+  body { margin:0; overflow:hidden; background:#000; color:white; font-family:Arial,sans-serif; }
+  #info { position:absolute; top:10px; left:10px; background:rgba(0,0,0,0.5); padding:10px 20px; border-radius:8px; pointer-events:none; }
+  
+  #annotationsSidebar {
+    position: absolute;
+    top: 50px;
+    right: 0;
+    width: 220px;
+    max-height: 90%;
+    overflow-y: auto;
+    background: rgba(30,30,30,0.9);
+    padding: 10px;
+    border-radius: 10px 0 0 10px;
+  }
+
+  .annotationBox {
+    position: relative;
+    background: #ffcccb; 
+    color: #000;
+    padding: 6px 10px;
+    margin-bottom: 8px;
+    border-radius: 8px;
+    font-size: 14px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+  }
+
+  .deleteBtn {
+    position: absolute;
+    top: 2px;
+    right: 4px;
+    cursor: pointer;
+    font-weight: bold;
+    color: #900;
+  }
+</style>
+</head>
+<body>
+
+<div id="info">Click planets to see names. Drag to rotate, scroll to zoom. Click planets to add annotation</div>
+<div id="annotationsSidebar">
+  <h3 style="margin-top:0;">Annotations</h3>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+<script>
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth/window.innerHeight, 1, 5000);
+camera.position.set(0,150,400);
+
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.05;
+controls.minDistance = 50;
+controls.maxDistance = 1500;
+
+scene.add(new THREE.AmbientLight(0x222222));
+
+/* Sun core */
+const sunGeometry = new THREE.SphereGeometry(16,32,32);
+const sunMaterial = new THREE.MeshBasicMaterial({ color: 0xffff00 });
+const sun = new THREE.Mesh(sunGeometry, sunMaterial);
+scene.add(sun);
+
+/* Soft blurred sun glow using sprite */
+const textureLoader = new THREE.TextureLoader();
+const spriteTexture = textureLoader.load('https://threejs.org/examples/textures/lensflare/lensflare0.png');
+
+const spriteMaterial = new THREE.SpriteMaterial({
+    map: spriteTexture,
+    color: 0xffff33,
+    transparent: true,
+    opacity: 0.15,       // soft glow
+    blending: THREE.AdditiveBlending
+});
+
+const sunGlow = new THREE.Sprite(spriteMaterial);
+sunGlow.scale.set(120, 120, 1); // large halo for blurred edges
+sun.add(sunGlow);
+
+/* Sun light */
+scene.add(new THREE.PointLight(0xffffff,2.5,2000));
+
+function createStarField() {
+    const starsGeometry = new THREE.BufferGeometry();
+    const starCount = 10000;
+    const positions = [];
+    for(let i=0;i<starCount;i++){
+        positions.push((Math.random()-0.5)*2000, (Math.random()-0.5)*2000, (Math.random()-0.5)*2000);
+    }
+    starsGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions,3));
+    scene.add(new THREE.Points(starsGeometry, new THREE.PointsMaterial({color:0xffffff, size:0.7})));
+}
+createStarField();
+
+const planetData = [
+  ['Mercury', 3.2, 28, 0.04, 0xbebebe, []],
+  ['Venus', 5.8, 44, 0.015, 0xeccc9a, []],
+  ['Earth', 6, 62, 0.01, 0x2e62f6, [{name:'Moon', size:1.6, distance:10, orbitSpeed:0.04, color:0x888888}]],
+  ['Mars', 4, 78, 0.008, 0xff4500, []],
+  ['Jupiter',12,100,0.002,0xd4a45d,[],{ringInnerRadius:14, ringOuterRadius:20, ringColor:0xaaaaaa}],
+  ['Saturn',10,138,0.0018,0xe6d699,[],{ringInnerRadius:12, ringOuterRadius:22, ringColor:0xffd27f}],
+  ['Uranus',7,176,0.0015,0x88ccee,[],{ringInnerRadius:8, ringOuterRadius:14, ringColor:0x99ccff}],
+  ['Neptune',7,200,0.0012,0x3f6ad8,[],{ringInnerRadius:8, ringOuterRadius:14, ringColor:0x6666ff}],
+];
+
+const planets = [];
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+const info = document.getElementById('info');
+const annotationsSidebar = document.getElementById('annotationsSidebar');
+
+function createOrbitRing(radius){
+    const geom = new THREE.RingGeometry(radius-0.2,radius+0.2,64);
+    const mat = new THREE.MeshBasicMaterial({color:0x444444, side:THREE.DoubleSide});
+    const ring = new THREE.Mesh(geom,mat);
+    ring.rotation.x = Math.PI/2;
+    return ring;
+}
+
+function createPlanetRing(inner,outer,color){
+    const geom = new THREE.RingGeometry(inner,outer,64);
+    const mat = new THREE.MeshBasicMaterial({color:color, side:THREE.DoubleSide, transparent:true, opacity:0.128});
+    const ring = new THREE.Mesh(geom, mat);
+    ring.rotation.x = Math.PI/2;
+    return ring;
+}
+
+// Add annotation to sidebar with delete button
+function addAnnotationSidebar(objectName,text){
+    const div = document.createElement('div');
+    div.className = 'annotationBox';
+    div.textContent = objectName + ': ' + text;
+
+    const delBtn = document.createElement('span');
+    delBtn.className = 'deleteBtn';
+    delBtn.innerHTML = '×';
+    delBtn.onclick = ()=>{ annotationsSidebar.removeChild(div); };
+    div.appendChild(delBtn);
+
+    annotationsSidebar.appendChild(div);
+}
+
+// Create planets and moons
+planetData.forEach(([name,size,distance,orbitSpeed,color,moons,ring])=>{
+    const orbit=createOrbitRing(distance);
+    scene.add(orbit);
+
+    const planet=new THREE.Mesh(new THREE.SphereGeometry(size,32,32), new THREE.MeshStandardMaterial({color,roughness:1}));
+    planet.userData={name,distance,orbitSpeed,angle:Math.random()*Math.PI*2,moons:[]};
+    planet.position.set(distance,0,0);
+    scene.add(planet);
+    planets.push(planet);
+
+    moons.forEach(moonData=>{
+        const {name:moonName,size:moonSize,distance:moonDistance,orbitSpeed:moonOrbitSpeed,color:moonColor} = moonData;
+        const moon = new THREE.Mesh(new THREE.SphereGeometry(moonSize,32,32), new THREE.MeshStandardMaterial({color:moonColor,roughness:1}));
+        moon.userData={name:moonName,distance:moonDistance,orbitSpeed:moonOrbitSpeed,angle:Math.random()*Math.PI*2};
+        moon.position.set(moonDistance,0,0);
+        planet.add(moon);
+        planet.userData.moons.push(moon);
+    });
+
+    if(ring){
+        const planetRing=createPlanetRing(ring.ringInnerRadius,ring.ringOuterRadius,ring.ringColor);
+        planet.add(planetRing);
+    }
+});
+
+// Resize handler
+window.addEventListener('resize',()=>{camera.aspect=window.innerWidth/window.innerHeight;camera.updateProjectionMatrix();renderer.setSize(window.innerWidth,window.innerHeight);});
+
+// Click for sidebar annotation
+window.addEventListener('click',(event)=>{
+    mouse.x = (event.clientX/window.innerWidth)*2-1;
+    mouse.y = -(event.clientY/window.innerHeight)*2+1;
+    raycaster.setFromCamera(mouse,camera);
+
+    const objectsToTest=[];
+    planets.forEach(p=>{objectsToTest.push(p); p.userData.moons.forEach(m=>objectsToTest.push(m));});
+    const intersects=raycaster.intersectObjects(objectsToTest);
+    if(intersects.length>0){
+        const obj=intersects[0].object;
+        info.textContent='Clicked: '+obj.userData.name;
+
+        const annotationText = prompt("Add annotation for " + obj.userData.name);
+        if(annotationText){
+            addAnnotationSidebar(obj.userData.name, annotationText);
+        }
+    } else {
+        info.textContent='Click planets to see names. Drag to rotate, scroll to zoom.';
+    }
+});
+
+// Animate planets
+function animate(){
+    requestAnimationFrame(animate);
+    sun.rotation.y+=0.001;
+    planets.forEach(planet=>{
+        planet.userData.angle+=planet.userData.orbitSpeed;
+        const x=Math.cos(planet.userData.angle)*planet.userData.distance;
+        const z=Math.sin(planet.userData.angle)*planet.userData.distance;
+        planet.position.set(x,0,z);
+        planet.rotation.y+=0.005;
+        planet.userData.moons.forEach(moon=>{
+            moon.userData.angle+=moon.userData.orbitSpeed;
+            const mx=Math.cos(moon.userData.angle)*moon.userData.distance;
+            const mz=Math.sin(moon.userData.angle)*moon.userData.distance;
+            moon.position.set(mx,0,mz);
+            moon.rotation.y+=0.01;
+        });
+    });
+    controls.update();
+    renderer.render(scene,camera);
+}
+
+animate();
+</script>
+</body>
+</html>
